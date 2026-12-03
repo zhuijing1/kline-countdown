@@ -6,7 +6,7 @@
 
 ## 下载（不想装 Python 就用这个）
 
-[**KlineCountdown-1.1.1.exe**](https://github.com/zhuijing1/kline-countdown/releases/download/v1.1.1/KlineCountdown-1.1.1.exe)
+[**KlineCountdown-1.1.2.exe**](https://github.com/zhuijing1/kline-countdown/releases/download/v1.1.2/KlineCountdown-1.1.2.exe)
 — 11.1 MB，单文件、免安装，Windows 10/11 64 位双击即用（Python 运行时、Tcl/Tk、VC 运行库都已内置）。
 
 > 下载后如果 SmartScreen 提示"未知发布者"，点「更多信息 → 仍要运行」（没有代码签名证书都会这样）。
@@ -212,7 +212,10 @@
 - 剩余多少秒触发（**必须严格小于主周期长度**，输入框已按上限锁死）
 - 数字颜色、背景颜色、闪烁色
 - 是否闪烁、闪烁方式（颜色对调 / 闪烁色脉冲）、频率（Hz）、持续时长（0 = 到本根 K 线结束）
-- 是否播放声音、音源（4 个内置提示音或本地 wav/mp3/wma）、音量
+- 是否播放声音、音源、音量。音源可选：
+  - **4 个合成提示音**：叮 / 嘀 / 嗒 / 警报（实时合成，不占体积）
+  - **2 个内置语音**：「30 分钟到啦」「60 分钟到啦」（随程序分发，在 `assets/sounds/`）
+  - **本地文件**：wav / mp3 / wma，路径存在配置里；文件被移走会在试听时弹提示
 - **重复 / 每次间隔**：重复 = 连着响几下，间隔 = 每下之间停多久。
   「重复 3 次 + 每次间隔 0.5 秒」= 响 → 停 0.5s → 响 → 停 0.5s → 响
 - 试听按钮

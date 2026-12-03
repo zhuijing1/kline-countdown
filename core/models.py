@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 2
@@ -55,6 +56,14 @@ SOUND_PRESETS = (
 SOUND_PRESET_KEYS = tuple(key for _, key in SOUND_PRESETS)
 PRESET_PREFIX = "preset:"
 FILE_PREFIX = "file:"
+#: 随程序一起分发的音频（assets/sounds/<key>.mp3）
+BUNDLE_PREFIX = "bundle:"
+BUNDLED_SOUNDS = (
+    ("30 分钟到啦", "30min"),
+    ("60 分钟到啦", "60min"),
+)
+#: 老配置里指向桌面同名文件时，自动改成内置版本，避免依赖外部文件
+_BUNDLE_ALIASES = {"30分钟到啦": "30min", "60分钟到啦": "60min"}
 
 MAX_PERIOD_SECONDS = 24 * 3600
 MIN_PERIOD_SECONDS = 5
@@ -111,8 +120,24 @@ def sound_source_label(source: str) -> str:
             if preset_key == key:
                 return f"内置：{label}"
         return f"内置：{key}"
+    if source.startswith(BUNDLE_PREFIX):
+        key = source[len(BUNDLE_PREFIX):]
+        for label, bundle_key in BUNDLED_SOUNDS:
+            if bundle_key == key:
+                return f"内置：{label}"
+        return f"内置：{key}"
     if source.startswith(FILE_PREFIX):
         return source[len(FILE_PREFIX):]
+    return source
+
+
+def normalize_sound_source(source: str) -> str:
+    """老配置指向「桌面上的同名 mp3」时，改成随程序分发的内置音频。"""
+    if isinstance(source, str) and source.startswith(FILE_PREFIX):
+        stem = Path(source[len(FILE_PREFIX):]).stem
+        key = _BUNDLE_ALIASES.get(stem)
+        if key:
+            return BUNDLE_PREFIX + key
     return source
 
 
@@ -180,7 +205,7 @@ class ReminderRule:
             flash_duration=float(data.get("flash_duration", default.flash_duration)),
             flash_color=str(data.get("flash_color", default.flash_color)),
             sound=bool(data.get("sound", default.sound)),
-            sound_source=str(data.get("sound_source", default.sound_source)),
+            sound_source=normalize_sound_source(str(data.get("sound_source", default.sound_source))),
             sound_repeat=max(0, int(data.get("sound_repeat", default.sound_repeat))),
             sound_interval=max(0.0, float(data.get("sound_interval", default.sound_interval))),
             volume=min(1.0, max(0.0, float(data.get("volume", default.volume)))),

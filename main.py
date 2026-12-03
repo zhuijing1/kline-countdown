@@ -347,7 +347,20 @@ class App:
         self._commit()
 
     def _preview_sound(self, source: str, volume: float, repeat: int, interval: float) -> None:
+        self.audio.last_error = None
         self.audio.play(source, volume, repeat, interval)
+        # 播放是异步的，稍等一下再收错误，别让用户「点了没反应还不知道为什么」
+        self.root.after(800, self._report_audio_error)
+
+    def _report_audio_error(self) -> None:
+        error = self.audio.last_error
+        if not error:
+            return
+        self.audio.last_error = None
+        from tkinter import messagebox
+
+        parent = self.settings.window if self.settings and self.settings.window.winfo_exists() else self.root
+        messagebox.showwarning("提示音无法播放", error, parent=parent)
 
     def _commit(self) -> None:
         """持久化 + 立即应用。"""

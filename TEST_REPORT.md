@@ -3,7 +3,7 @@
 - 版本：v1.0（未打包，源码运行）
 - 测试日期：2026-10-21
 - 测试环境：Windows（会话分辨率 1536×864 / 125% 缩放），Python 3.13.12，Tk 8.6
-- 结论：**自动化 95 项全部通过**；验收测试 A–E 全部符合预期；运行期发现并修复 2 个缺陷（详见第五节）。
+- 结论：**自动化 110 项全部通过**；验收测试 A–E 全部符合预期；运行期发现并修复 2 个缺陷（详见第五节）。
 
 ---
 
@@ -11,7 +11,7 @@
 
 ```
 python -m unittest discover -s tests
-Ran 95 tests in 0.56s
+Ran 110 tests in 0.85s
 OK
 ```
 
@@ -22,6 +22,7 @@ OK
 | `tests/test_reminders.py` | 14 | 提醒去重、换线重置、恢复不补响、时钟回拨、改阈值后重新触发 |
 | `tests/test_store.py` | 18 | 持久化、损坏兜底、多配置隔离、图标、格式化 |
 | `tests/test_timeframes.py` | 17 | 多周期接管、静默、仲裁、校验、方案切换、v1→v2 迁移 |
+| `tests/test_audio.py` | 15 | 本地音频格式转换、MCI 调用顺序、内置音频、老路径迁移 |
 | `tests/test_badge_render.py` | 11 | 角标渲染：逐像素 alpha、抗锯齿边缘无黑边、圆角、透明度、两种闪烁方式 |
 
 ---
@@ -376,3 +377,44 @@ python -m unittest discover -s tests -v
 ### 回归测试
 新增 `test_edges_have_many_alpha_levels`：断言边缘半透明档位 > 60 级，
 防止以后有人把超采样去掉。**95 项全绿**。
+
+---
+
+## 十五、本地音源不响 + 内置音频（2026-12-03 11:55）
+
+### 现象
+提醒节点换成本地 mp3（`file:D:/desktop/价格行为/30分钟到啦.mp3`）后完全没声音，
+试听也没反应，而且界面上没有任何错误提示。
+
+### 定位
+文件存在、`_play_once` 返回 `True`、`last_error` 为空——看起来「成功」了。写探针实测 MCI：
+
+| 方式 | 结果 |
+| --- | --- |
+| `play` 后立刻 `close`（原实现） | `mode=playing` → 立刻 close，**声音被掐断** |
+| `play ... wait` | 阻塞 1838 ms，完整播完 |
+| `play` 不 close | 1.8 s 后 `mode=stopped`，完整播完 |
+
+根因：MCI 的 `play` 是异步的，原代码 `play` 之后马上 `close`，等于开播即掐断。
+另外 `last_error` 只写不读，所以用户完全看不到失败原因。
+
+### 修复
+- MCI 改成 `play {alias} wait`，播完再 `close`（本来就在独立音频线程里，不挡 UI）
+- `stop()` 增加 `mciSendStringW("stop {alias}")`，静音/换 K 线能立刻打断
+- WAV 重采样不再把采样率写死成 22050（会变调），改为沿用源文件采样率
+- 8bit WAV 先抬成 16bit 再缩放；24/32bit 交给 MCI
+- 试听失败时弹窗提示（`last_error` 终于有人读了）
+
+### 内置音频
+把「30 分钟到啦」「60 分钟到啦」两个 mp3 放进 `assets/sounds/`（ASCII 文件名），
+新增 `bundle:` 音源前缀，随 exe 一起分发；音源列表里显示为「内置：30 分钟到啦」。
+
+老配置里指向桌面同名文件的 `file:` 路径会在加载时**自动改成 `bundle:`**，
+所以把桌面上那两个 mp3 删掉也不影响。
+
+### 验证
+- 新增 `tests/test_audio.py` 15 项：采样率保持、8bit 升级、24bit 回退、
+  `play ... wait` 在 `close` 之前（回归）、内置音频存在且走 MCI、老路径迁移
+- **110 项全绿**
+- 实测：`bundle:30min` 播放 1987 ms、`bundle:60min` 1693 ms（等于文件时长，确实在播）
+- exe 内确认包含 `sounds/30min.mp3`、`sounds/60min.mp3`

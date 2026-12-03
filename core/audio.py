@@ -28,7 +28,8 @@ try:  # 仅 Windows 有效
 except ImportError:  # pragma: no cover - 非 Windows 环境
     winsound = None  # type: ignore[assignment]
 
-from .models import FILE_PREFIX, PRESET_PREFIX, SOUND_PRESET_KEYS
+from .models import BUNDLE_PREFIX, FILE_PREFIX, PRESET_PREFIX, SOUND_PRESET_KEYS
+from .resources import bundled_sound_path
 
 SAMPLE_RATE = 22050
 
@@ -50,6 +51,7 @@ class AudioPlayer:
         self._cache_dir = Path(tempfile.gettempdir()) / "kline-countdown-audio"
         self._mci_seq = 0
         self._mci_lock = threading.Lock()
+        self._mci_alias: str | None = None  # 正在播放的 MCI 别名，供 stop() 打断
 
     # ---------------- 内部工具 ----------------
 
@@ -67,40 +69,45 @@ class AudioPlayer:
             for index in range(repeat):
                 if job["generation"] != self._generation:
                     break
-                self._play_once(source, volume)
+                self._play_once(source, volume, job["generation"])
                 if index < repeat - 1 and interval > 0:
                     time.sleep(interval)
 
-    def _play_once(self, source: str, volume: float) -> bool:
+    def _play_once(self, source: str, volume: float, generation: int = 0) -> bool:
         try:
             if not source:
                 return True
             if source.startswith(PRESET_PREFIX):
-                path = self._preset_wav(source[len(PRESET_PREFIX):], volume)
-            elif source.startswith(FILE_PREFIX):
-                path = source[len(FILE_PREFIX):]
-                if not Path(path).is_file():
-                    self.last_error = f"音频文件不存在：{path}"
+                return self._play_wav(self._preset_wav(source[len(PRESET_PREFIX):], volume))
+            if source.startswith(BUNDLE_PREFIX):
+                resolved = bundled_sound_path(source[len(BUNDLE_PREFIX):])
+                if resolved is None:
+                    self.last_error = f"内置音频文件缺失：{source}"
                     return False
-                if path.lower().endswith(".wav"):
-                    path = self._scaled_wav(path, volume)
-                else:
-                    return self._play_mci(path, volume)
-            else:
-                path = source  # 兼容直接传路径
-                if not Path(path).is_file():
-                    self.last_error = f"音频文件不存在：{path}"
-                    return False
-                if not path.lower().endswith(".wav"):
-                    return self._play_mci(path, volume)
-            if winsound is None:
-                self.last_error = "当前平台不支持音频播放"
+                return self._play_path(str(resolved), volume, generation)
+
+            path = source[len(FILE_PREFIX):] if source.startswith(FILE_PREFIX) else source
+            if not Path(path).is_file():
+                self.last_error = f"音频文件不存在：{path}"
                 return False
-            winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
-            return True
+            return self._play_path(path, volume, generation)
         except Exception as exc:  # noqa: BLE001 - 播放失败不应影响倒计时
             self.last_error = f"播放失败：{exc}"
             return False
+
+    def _play_path(self, path: str, volume: float, generation: int = 0) -> bool:
+        if path.lower().endswith(".wav"):
+            scaled = self._scaled_wav(path, volume)
+            if scaled is not None:  # None = 24/32bit，winsound 播不了
+                return self._play_wav(scaled)
+        return self._play_mci(path, volume, generation)
+
+    def _play_wav(self, path: str) -> bool:
+        if winsound is None:
+            self.last_error = "当前平台不支持音频播放"
+            return False
+        winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        return True
 
     # ---------------- 合成 / 重采样 ----------------
 
@@ -115,11 +122,12 @@ class AudioPlayer:
             self._write_wav(path, frames)
         return str(path)
 
-    def _scaled_wav(self, source: str, volume: float) -> str:
+    def _scaled_wav(self, source: str, volume: float) -> str | None:
+        """按音量重采样成 16bit 单声道 WAV；格式不受支持时返回 None（交给 MCI）。"""
         bucket = int(round(volume * 20))
         src = Path(source)
         stat = src.stat()
-        key = f"{abs(hash(src.resolve())) & 0xffffffff:x}-{int(stat.st_mtime)}-{bucket:02d}"
+        key = f"{abs(hash(str(src.resolve()))) & 0xffffffff:x}-{int(stat.st_mtime)}-{bucket:02d}"
         path = self._cache_dir / f"file-{key}.wav"
         if path.exists():
             return str(path)
@@ -128,11 +136,15 @@ class AudioPlayer:
             width = reader.getsampwidth()
             rate = reader.getframerate()
             frames = reader.readframes(reader.getnframes())
-        if width != 2:
-            path = str(src)  # 非 16bit 用原文件播放，音量由系统决定
-            return path
-        samples = array("h")
-        samples.frombytes(frames)
+
+        if width == 1:  # 8bit 是无符号，先抬成 16bit 有符号
+            samples = array("h", ((b - 128) << 8 for b in frames))
+        elif width == 2:
+            samples = array("h")
+            samples.frombytes(frames)
+        else:
+            return None  # 24/32bit：winsound 播不了，交给 MCI
+
         if channels > 1:
             down = array("h")
             for i in range(0, len(samples) - channels + 1, channels):
@@ -147,20 +159,27 @@ class AudioPlayer:
             elif scaled < -32768:
                 scaled = -32768
             samples[i] = scaled
-        self._write_wav(path, samples.tobytes())
+        # 采样率必须沿用源文件的，否则音调会被拉快/拉慢
+        self._write_wav(path, samples.tobytes(), rate=rate)
         return str(path)
 
-    def _write_wav(self, path: Path, frames: bytes) -> None:
+    def _write_wav(self, path: Path, frames: bytes, rate: int = SAMPLE_RATE) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp.wav")
         with wave.open(str(tmp), "wb") as writer:
             writer.setnchannels(1)
             writer.setsampwidth(2)
-            writer.setframerate(SAMPLE_RATE)
+            writer.setframerate(int(rate))
             writer.writeframes(frames)
         os.replace(tmp, path)
 
-    def _play_mci(self, path: str, volume: float) -> bool:
+    def _play_mci(self, path: str, volume: float, generation: int = 0) -> bool:
+        """mp3 / wma / 24bit wav 等交给 WinMM MCI。
+
+        关键：``play`` 是异步的，**必须等它播完再 ``close``**。
+        以前的实现在 play 之后立刻 close，等于把声音掐断，听起来就是「点了没反应」。
+        这里用 ``play ... wait`` 阻塞到播完（本来就在独立音频线程里，不挡 UI）。
+        """
         lib = _winmm()
         if lib is None:
             self.last_error = "WinMM 不可用，无法播放该格式"
@@ -168,23 +187,29 @@ class AudioPlayer:
         with self._mci_lock:
             self._mci_seq += 1
             alias = f"kcd{self._mci_seq}"
-            try:
-                if lib.mciSendStringW(f'open "{path}" type mpegvideo alias {alias}', None, 0, None) != 0:
-                    if lib.mciSendStringW(f'open "{path}" alias {alias}', None, 0, None) != 0:
-                        self.last_error = f"无法打开音频文件：{path}"
-                        return False
-                if 0 <= volume <= 1:
-                    lib.mciSendStringW(f"setaudio {alias} volume to {int(volume * 1000)}", None, 0, None)
-                if lib.mciSendStringW(f"play {alias}", None, 0, None) != 0:
-                    self.last_error = f"播放失败：{path}"
-                    lib.mciSendStringW(f"close {alias}", None, 0, None)
+        try:
+            if lib.mciSendStringW(f'open "{path}" type mpegvideo alias {alias}', None, 0, None) != 0:
+                if lib.mciSendStringW(f'open "{path}" alias {alias}', None, 0, None) != 0:
+                    self.last_error = f"无法打开音频文件：{path}"
                     return False
-                # 立即关闭即可（异步播放进行中），结束自动回收
-                lib.mciSendStringW(f"close {alias}", None, 0, None)
-                return True
-            except Exception as exc:  # noqa: BLE001
-                self.last_error = f"播放失败：{exc}"
+            if 0 <= volume <= 1:
+                # 部分格式不支持 setaudio，失败不影响播放
+                lib.mciSendStringW(f"setaudio {alias} volume to {int(volume * 1000)}", None, 0, None)
+            self._mci_alias = alias
+            try:
+                code = lib.mciSendStringW(f"play {alias} wait", None, 0, None)
+            finally:
+                self._mci_alias = None
+            if code != 0 and generation == self._generation:
+                # 被 stop() 打断的不算错误
+                self.last_error = f"播放失败：{path}"
                 return False
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = f"播放失败：{exc}"
+            return False
+        finally:
+            lib.mciSendStringW(f"close {alias}", None, 0, None)
 
     # ---------------- 对外接口 ----------------
 
@@ -213,6 +238,14 @@ class AudioPlayer:
         if winsound is not None:
             try:
                 winsound.PlaySound(None, winsound.SND_PURGE)
+            except Exception:  # noqa: BLE001
+                pass
+        # MCI 那条路在 play ... wait 上阻塞，发个 stop 让它提前返回
+        alias = self._mci_alias
+        lib = _winmm()
+        if alias and lib is not None:
+            try:
+                lib.mciSendStringW(f"stop {alias}", None, 0, None)
             except Exception:  # noqa: BLE001
                 pass
 

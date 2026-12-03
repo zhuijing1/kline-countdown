@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import tkinter as tk
+
+from core.models import BUNDLED_SOUNDS
 from tkinter import colorchooser, ttk
 
 
@@ -166,8 +168,9 @@ def choose_sound_source(parent, current: str, on_choose) -> None:
         ("内置：嘀（清亮）", "preset:beep"),
         ("内置：嗒（极短）", "preset:tick"),
         ("内置：警报（双响）", "preset:alarm"),
-        ("从文件选择……", "__browse__"),
     ]
+    presets += [(f"内置：{label}", f"bundle:{key}") for label, key in BUNDLED_SOUNDS]
+    presets.append(("从文件选择……", "__browse__"))
     dialog = tk.Toplevel(parent)
     dialog.title("选择提示音")
     dialog.transient(parent)

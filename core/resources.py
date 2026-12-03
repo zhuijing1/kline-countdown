@@ -59,6 +59,21 @@ def ensure_resources() -> tuple[str, str]:
     return resource_ico_path(), resource_png_path()
 
 
+def bundled_sound_path(key: str) -> Path | None:
+    """随程序分发的内置提示音（assets/sounds/<key>.<ext>）。
+
+    开发时读仓库里的 assets，打包后读 PyInstaller 解出来的临时目录。
+    """
+    safe = "".join(ch for ch in str(key) if ch.isalnum() or ch in "-_")
+    if not safe:
+        return None
+    for suffix in (".mp3", ".wav", ".wma"):
+        found = _bundled_asset(f"sounds/{safe}{suffix}")
+        if found is not None:
+            return found
+    return None
+
+
 if __name__ == "__main__":  # pragma: no cover
     print(ensure_resources())
     if sys.platform == "win32":
